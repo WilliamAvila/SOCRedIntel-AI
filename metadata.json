@@ -1,0 +1,6 @@
+{
+  "name": "SOCRedIntel-AI — Red Team Test Plan Generator",
+  "description": "Interactive Red Team AI agent powered by Gemini for generating controlled audio-deepfake and vishing test plans in human-readable matrix and Colab-ready JSON formats for DeepGuard (Team 692-1 / Apex Regional Credit).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
