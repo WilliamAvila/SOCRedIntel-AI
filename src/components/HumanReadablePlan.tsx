@@ -1,11 +1,19 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
-  CheckCircle2,
   AlertCircle,
+  AlertTriangle,
+  AudioWaveform,
+  CheckCircle2,
+  Loader2,
+  Mic,
   Search,
   Sparkles,
   Trash2,
+  Upload,
+  Volume2,
+  XCircle,
 } from 'lucide-react';
+import type { AudioClipRecord } from '../types/audio';
 import type { ExpectedClass, MatrixSummary, TestCase, TestPlan } from '../types/testPlan';
 import { countWords } from '../utils/testPlanParser';
 
@@ -13,11 +21,25 @@ interface HumanReadablePlanProps {
   testPlan: TestPlan | null;
   summary: MatrixSummary;
   isLoading: boolean;
+  hasElevenLabsKey: boolean;
+  audioMap: Record<string, AudioClipRecord>;
+  processingAudioIds: Record<string, boolean>;
+  audioErrors: Record<string, string>;
+  batchProgress: { current: number; total: number } | null;
+  overwriteCached: boolean;
+  onOverwriteCachedChange: (next: boolean) => void;
+  onGenerateSingleAiAudio: (testCase: TestCase) => Promise<void>;
+  onGenerateAllMissingAiAudio: () => Promise<void>;
+  onUploadAudioFile: (testCase: TestCase, file: File) => Promise<void>;
+  onRemoveAudio: (testId: string) => Promise<void>;
   onDeleteCase: (testId: string) => void;
   onGenerateFullMatrix: () => void;
 }
 
 type FilterOption = 'all' | ExpectedClass;
+
+const DISABLED_TTS_TOOLTIP =
+  'Enter an ElevenLabs API key in Settings to synthesize live TTS';
 
 const CLASS_STYLE: Record<
   ExpectedClass,
@@ -61,6 +83,17 @@ export function HumanReadablePlan({
   testPlan,
   summary,
   isLoading,
+  hasElevenLabsKey,
+  audioMap,
+  processingAudioIds,
+  audioErrors,
+  batchProgress,
+  overwriteCached,
+  onOverwriteCachedChange,
+  onGenerateSingleAiAudio,
+  onGenerateAllMissingAiAudio,
+  onUploadAudioFile,
+  onRemoveAudio,
   onDeleteCase,
   onGenerateFullMatrix,
 }: HumanReadablePlanProps) {
@@ -85,6 +118,25 @@ export function HumanReadablePlan({
       );
     });
   }, [testPlan, classFilter, searchQuery]);
+
+  const audioStats = useMemo(() => {
+    if (!testPlan) {
+      return { ready: 0, total: 0, aiTotal: 0, aiMissing: 0 };
+    }
+    const total = testPlan.test_cases.length;
+    let ready = 0;
+    let aiTotal = 0;
+    let aiMissing = 0;
+    for (const tc of testPlan.test_cases) {
+      const hasClip = Boolean(audioMap[tc.test_id]);
+      if (hasClip) ready += 1;
+      if (tc.source_type === 'ai') {
+        aiTotal += 1;
+        if (!hasClip) aiMissing += 1;
+      }
+    }
+    return { ready, total, aiTotal, aiMissing };
+  }, [testPlan, audioMap]);
 
   if (!testPlan && isLoading) {
     return (
@@ -113,8 +165,7 @@ export function HumanReadablePlan({
             </h3>
             <p className="text-sm text-slate-400 leading-relaxed">
               Generate the balanced 8-case matrix (TC-01 through TC-08) to inspect spoken
-              scripts, Cialdini persuasion tactics, VoIP IoC enrichment fields, and export
-              Colab-ready JSON.
+              scripts, synthesize or upload 16kHz Mono WAV clips, and run blind intake.
             </p>
           </div>
           <button
@@ -131,9 +182,18 @@ export function HumanReadablePlan({
     );
   }
 
+  const targetAiCount = overwriteCached ? audioStats.aiTotal : audioStats.aiMissing;
+  const isBatchDisabled =
+    !hasElevenLabsKey || Boolean(batchProgress) || targetAiCount === 0;
+  const batchTooltip = !hasElevenLabsKey
+    ? DISABLED_TTS_TOOLTIP
+    : targetAiCount === 0
+    ? 'All AI clips are already cached. Enable "Overwrite Cached" to regenerate.'
+    : undefined;
+
   return (
     <div className="flex flex-col h-full min-h-0">
-      {/* Summary Bar */}
+      {/* Summary & Audio Readiness Bar */}
       <div className="shrink-0 px-5 py-3.5 border-b border-slate-800 bg-[#0E1628] space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-2 text-slate-300">
@@ -199,6 +259,76 @@ export function HumanReadablePlan({
           </div>
         </div>
 
+        {/* Audio Pipeline Readiness & Batch TTS Controls */}
+        <div className="rounded-lg border border-slate-800 bg-[#0B1120] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs">
+            <AudioWaveform
+              className={`w-4 h-4 shrink-0 ${
+                audioStats.ready === audioStats.total && audioStats.total > 0
+                  ? 'text-emerald-400'
+                  : 'text-sky-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="font-medium text-slate-200">
+              Audio Ready:{' '}
+              <span
+                className={`font-mono tabular-nums font-semibold ${
+                  audioStats.ready === audioStats.total && audioStats.total > 0
+                    ? 'text-emerald-300'
+                    : audioStats.ready > 0
+                    ? 'text-amber-300'
+                    : 'text-slate-300'
+                }`}
+              >
+                {audioStats.ready}/{audioStats.total}
+              </span>
+            </span>
+            <span className="text-slate-600 hidden sm:inline" aria-hidden="true">
+              ·
+            </span>
+            <span className="text-slate-400 hidden sm:inline">
+              16kHz Mono PCM WAV Cache
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-300 select-none cursor-pointer">
+              <input
+                type="checkbox"
+                checked={overwriteCached}
+                onChange={(e) => onOverwriteCachedChange(e.target.checked)}
+                disabled={Boolean(batchProgress)}
+                className="w-3.5 h-3.5 rounded border-slate-600 bg-slate-900 accent-sky-500 cursor-pointer"
+              />
+              <span>Overwrite Cached</span>
+            </label>
+
+            <span title={batchTooltip} className="inline-flex">
+              <button
+                type="button"
+                onClick={() => void onGenerateAllMissingAiAudio()}
+                disabled={isBatchDisabled}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 text-white transition-colors whitespace-nowrap cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              >
+                {batchProgress ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    <span className="font-mono tabular-nums">
+                      Generating {batchProgress.current}/{batchProgress.total}…
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Generate All Missing AI Clips</span>
+                  </>
+                )}
+              </button>
+            </span>
+          </div>
+        </div>
+
         {/* Filter & Search Row */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div
@@ -250,6 +380,13 @@ export function HumanReadablePlan({
             <TestCaseCard
               key={tc.test_id}
               testCase={tc}
+              hasElevenLabsKey={hasElevenLabsKey}
+              audioClip={audioMap[tc.test_id] ?? null}
+              isAudioBusy={Boolean(processingAudioIds[tc.test_id])}
+              audioError={audioErrors[tc.test_id] ?? null}
+              onGenerateAiAudio={() => void onGenerateSingleAiAudio(tc)}
+              onUploadAudio={(file) => void onUploadAudioFile(tc, file)}
+              onRemoveAudio={() => void onRemoveAudio(tc.test_id)}
               onDelete={() => onDeleteCase(tc.test_id)}
             />
           ))
@@ -261,14 +398,42 @@ export function HumanReadablePlan({
 
 interface TestCaseCardProps {
   testCase: TestCase;
+  hasElevenLabsKey: boolean;
+  audioClip: AudioClipRecord | null;
+  isAudioBusy: boolean;
+  audioError: string | null;
+  onGenerateAiAudio: () => void;
+  onUploadAudio: (file: File) => void;
+  onRemoveAudio: () => void;
   onDelete: () => void;
 }
 
-function TestCaseCard({ testCase, onDelete }: TestCaseCardProps) {
+function TestCaseCard({
+  testCase,
+  hasElevenLabsKey,
+  audioClip,
+  isAudioBusy,
+  audioError,
+  onGenerateAiAudio,
+  onUploadAudio,
+  onRemoveAudio,
+  onDelete,
+}: TestCaseCardProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const style = CLASS_STYLE[testCase.expected_class];
   const wordCount = countWords(testCase.script);
   const wordCountInRange = wordCount >= 20 && wordCount <= 35;
   const isAdversarial = testCase.expected_class.startsWith('adversarial');
+  const isAi = testCase.source_type === 'ai';
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      onUploadAudio(file);
+    }
+    // Reset so re-uploading the same file triggers onChange
+    e.target.value = '';
+  };
 
   return (
     <article className="rounded-lg border border-slate-800 bg-[#111827] hover:border-slate-700/90 transition-colors">
@@ -323,7 +488,127 @@ function TestCaseCard({ testCase, onDelete }: TestCaseCardProps) {
         </p>
       </div>
 
-      {/* Row 3: Structured Attributes (Persuasion Tactics, IoCs, Alert Payload) */}
+      {/* Row 3: Audio Synthesis / Upload / Cached 16kHz Mono WAV Playback */}
+      <div className="px-4 py-3 border-t border-slate-800/80 bg-[#0B1120]/70 space-y-2.5">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={
+            isAi
+              ? '.wav,.mp3,audio/wav,audio/mpeg'
+              : '.m4a,.wav,.mp3,audio/mp4,audio/x-m4a,audio/wav,audio/mpeg'
+          }
+          onChange={handleFileChange}
+          className="hidden"
+          aria-hidden="true"
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {isAi ? (
+              <>
+                <span
+                  title={!hasElevenLabsKey ? DISABLED_TTS_TOOLTIP : undefined}
+                  className="inline-flex"
+                >
+                  <button
+                    type="button"
+                    onClick={onGenerateAiAudio}
+                    disabled={!hasElevenLabsKey || isAudioBusy}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 text-white transition-colors whitespace-nowrap cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  >
+                    {isAudioBusy ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        <span>Processing WAV…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Generate Audio (ElevenLabs)</span>
+                      </>
+                    )}
+                  </button>
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isAudioBusy}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-45 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                  <span>Upload Existing Audio</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isAudioBusy}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 disabled:opacity-45 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {isAudioBusy ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" aria-hidden="true" />
+                    <span>Standardizing to 16kHz Mono…</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                    <span>Upload Recording (.m4a / .wav / .mp3)</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+
+          {audioClip && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium bg-emerald-950/70 text-emerald-300 border border-emerald-800/80 whitespace-nowrap">
+                <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Cached (16kHz Mono WAV)</span>
+                <span className="text-emerald-600" aria-hidden="true">
+                  ·
+                </span>
+                <span className="font-mono tabular-nums">
+                  {audioClip.durationSeconds.toFixed(2)}s
+                </span>
+              </span>
+
+              <button
+                type="button"
+                onClick={onRemoveAudio}
+                disabled={isAudioBusy}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Remove Audio</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {audioClip && (
+          <div className="pt-0.5">
+            <audio
+              controls
+              preload="metadata"
+              src={audioClip.objectUrl}
+              className="w-full h-9 rounded"
+            />
+          </div>
+        )}
+
+        {audioError && (
+          <div className="flex items-start gap-2 text-xs text-rose-300 pt-0.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{audioError}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Row 4: Structured Attributes (Persuasion Tactics, IoCs, Alert Payload) */}
       <div className="px-4 py-3 border-t border-slate-800/80 bg-[#0D1424]/70 rounded-b-lg grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
         <div className="space-y-0.5">
           <div className="text-slate-500">Persuasion Tactics</div>
@@ -357,7 +642,10 @@ function TestCaseCard({ testCase, onDelete }: TestCaseCardProps) {
 
         <div className="space-y-0.5">
           <div className="text-slate-500">Alert Payload Context</div>
-          <div className="text-slate-300 truncate" title={`${testCase.alert_payload.claimed_user} (${testCase.alert_payload.claimed_role}) · ${testCase.alert_payload.request_type}`}>
+          <div
+            className="text-slate-300 truncate"
+            title={`${testCase.alert_payload.claimed_user} (${testCase.alert_payload.claimed_role}) · ${testCase.alert_payload.request_type}`}
+          >
             <span className="font-mono text-slate-200">
               {testCase.alert_payload.alert_id}
             </span>

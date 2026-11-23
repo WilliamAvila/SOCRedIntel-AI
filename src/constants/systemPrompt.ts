@@ -20,8 +20,10 @@ Script & Voice Rules:
 - For \`source_type: "human"\`, set \`tts_model: null\` and \`voice_label: null\`.
 
 Simulated Alert Payload & IoCs (for AbuseIPDB Enrichment):
-- For \`adversarial-*\` cases, set \`voip_source_ip\` to \`"185.220.101.1"\` (known Tor exit test IP) and \`privileged_request\` to \`"yes"\`.
-- For \`benign-*\` cases, set \`voip_source_ip\` to \`"8.8.8.8"\` (clean test IP) and \`privileged_request\` to \`"no"\` (or \`"yes"\` only for a legitimate verified request).
+- \`request_type\` MUST be one of: \`"password reset"\`, \`"MFA reset"\`, \`"privileged access"\`, \`"payment change"\`, or \`"general"\` (never use \`"account unlock"\`).
+- \`claimed_role\` MUST be one of: \`"employee"\`, \`"manager"\`, or \`"executive"\`.
+- \`privileged_request\` MUST be \`"yes"\` or \`"no"\` (set to \`"yes"\` for \`adversarial-*\` cases, and \`"no"\`—or \`"yes"\` only for a legitimate verified request—for \`benign-*\` cases).
+- \`voip_source_ip\` MUST be a public IPv4 address (use \`"185.220.101.1"\` or another known Tor exit/reported IP for \`adversarial-*\` cases, and \`"8.8.8.8"\` or another clean public IP for \`benign-*\` cases).
 
 Response Format:
 Always reply with:

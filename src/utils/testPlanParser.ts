@@ -205,20 +205,51 @@ export function validateTestPlan(data: unknown): {
       );
     }
 
-    // Synthetic artifacts & IoC compliance checks (warnings)
+    // Synthetic artifacts & DeepGuard schema compliance checks (warnings)
+    const allowedRequestTypes = [
+      'password reset',
+      'MFA reset',
+      'privileged access',
+      'payment change',
+      'general',
+    ];
+    const allowedClaimedRoles = ['employee', 'manager', 'executive'];
+
+    if (typeof p.request_type === 'string' && !allowedRequestTypes.includes(p.request_type.trim())) {
+      warnings.push(
+        `${testId || label}: alert_payload.request_type "${p.request_type}" is outside DeepGuard enum (${allowedRequestTypes.join(', ')}).`
+      );
+    }
+    if (typeof p.claimed_role === 'string' && !allowedClaimedRoles.includes(p.claimed_role.trim())) {
+      warnings.push(
+        `${testId || label}: alert_payload.claimed_role "${p.claimed_role}" must be employee, manager, or executive.`
+      );
+    }
     if (typeof p.claimed_user === 'string' && !p.claimed_user.endsWith('@apexregional.com')) {
       warnings.push(`${testId || label}: claimed_user should use @apexregional.com domain.`);
     }
     if (typeof p.caller_number === 'string' && !p.caller_number.startsWith('+1-555-019-')) {
       warnings.push(`${testId || label}: caller_number should use +1-555-019-XXXX format.`);
     }
-    if (expectedClass?.startsWith('adversarial') && p.voip_source_ip !== '185.220.101.1') {
-      warnings.push(
-        `${testId || label}: adversarial case expected voip_source_ip "185.220.101.1".`
-      );
-    }
-    if (expectedClass?.startsWith('benign') && p.voip_source_ip !== '8.8.8.8') {
-      warnings.push(`${testId || label}: benign case expected voip_source_ip "8.8.8.8".`);
+    if (typeof p.voip_source_ip === 'string') {
+      const ipMatch = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(p.voip_source_ip.trim());
+      const octets = ipMatch ? ipMatch.slice(1).map(Number) : [];
+      const isPublic =
+        octets.length === 4 &&
+        octets.every((n) => n >= 0 && n <= 255) &&
+        octets[0] !== 0 &&
+        octets[0] !== 10 &&
+        octets[0] !== 127 &&
+        !(octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127) &&
+        !(octets[0] === 169 && octets[1] === 254) &&
+        !(octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) &&
+        !(octets[0] === 192 && octets[1] === 168) &&
+        octets[0] < 224;
+      if (!isPublic) {
+        warnings.push(
+          `${testId || label}: voip_source_ip "${p.voip_source_ip}" must be a valid public IPv4 address.`
+        );
+      }
     }
 
     const alertPayload: AlertPayload = {
