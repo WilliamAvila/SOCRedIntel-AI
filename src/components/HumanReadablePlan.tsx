@@ -224,8 +224,8 @@ export function HumanReadablePlan({
             )}
             <span>
               {summary.isBalancedEightCase
-                ? 'Balanced 8-Case Matrix (50/50)'
-                : `Matrix Unbalanced (${summary.total}/8 cases)`}
+                ? `Balanced ${summary.total}-Case Matrix (50/50)`
+                : `Matrix Unbalanced (${summary.total} cases)`}
             </span>
           </div>
         </div>

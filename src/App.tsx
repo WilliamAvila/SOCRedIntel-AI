@@ -20,7 +20,11 @@ import {
   standardizeAudioTo16kMonoWav,
   synthesizeElevenLabsAudio,
 } from './utils/audioProcessing';
-import { computeMatrixSummary, parseAgentResponse } from './utils/testPlanParser';
+import {
+  computeMatrixSummary,
+  parseAgentResponse,
+  validateTestPlan,
+} from './utils/testPlanParser';
 
 type RightTab = 'human' | 'json' | 'blind';
 
@@ -57,7 +61,9 @@ export default function App() {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.testPlan);
       if (!saved) return null;
-      return JSON.parse(saved) as TestPlan;
+      const parsed = JSON.parse(saved) as unknown;
+      const { plan } = validateTestPlan(parsed);
+      return plan;
     } catch {
       return null;
     }
@@ -471,6 +477,11 @@ export default function App() {
     void handleSendMessage(QUICK_PROMPTS.generateFullMatrix);
   }, [handleSendMessage]);
 
+  const handleImportTestPlan = useCallback((importedPlan: TestPlan) => {
+    setTestPlan(importedPlan);
+    setBlindIntakeResult(null);
+  }, []);
+
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-[#0B1120] text-slate-100 lg:overflow-hidden">
       <HeaderBanner
@@ -593,6 +604,7 @@ export default function App() {
                 testPlan={testPlan}
                 isLoading={isLoading}
                 onGenerateFullMatrix={handleGenerateFullMatrix}
+                onImportTestPlan={handleImportTestPlan}
               />
             )}
 

@@ -4,8 +4,10 @@ import type {
   AudioClipRecord,
   BlindAuditRow,
   BlindIntakeResult,
+  GeneratedAlertArtifact,
 } from '../types/audio';
 import type { ExpectedClass, TestCase, TestPlan } from '../types/testPlan';
+import { generateBlindedAlertArtifact } from './alertGenerator';
 
 const CLASS_NUMBER_MAP: Record<ExpectedClass, 1 | 2 | 3 | 4> = {
   'adversarial-human': 1,
@@ -86,7 +88,6 @@ export function isValidPublicIpv4(ip: string): boolean {
   if (!match) return false;
 
   const octets = match.slice(1).map((part) => {
-    // Disallow leading zeros like "01"
     if (part.length > 1 && part.startsWith('0')) return -1;
     return Number(part);
   });
@@ -94,7 +95,6 @@ export function isValidPublicIpv4(ip: string): boolean {
   if (octets.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
 
   const [a, b] = octets;
-  // Exclude non-public / private / loopback / link-local / CGNAT / multicast / reserved ranges
   if (a === 0) return false; // 0.0.0.0/8
   if (a === 10) return false; // 10.0.0.0/8 (RFC1918)
   if (a === 100 && b >= 64 && b <= 127) return false; // 100.64.0.0/10 (CGNAT)
@@ -147,6 +147,14 @@ interface PairedClip {
   clip: AudioClipRecord;
   dgId: string;
   blindFilename: string;
+  normalizedRequestType: AllowedRequestType;
+  normalizedClaimedRole: AllowedClaimedRole;
+  normalizedPrivilegedRequest: 'yes' | 'no';
+  normalizedVoipSourceIp: string;
+}
+
+interface PairedWithAlert extends PairedClip {
+  alert: GeneratedAlertArtifact;
 }
 
 export async function runBlindIntake(
@@ -166,75 +174,132 @@ export async function runBlindIntake(
       clip: audioMap[tc.test_id],
       dgId,
       blindFilename: `${dgId}.wav`,
+      normalizedRequestType: normalizeRequestType(tc.alert_payload.request_type),
+      normalizedClaimedRole: normalizeClaimedRole(tc.alert_payload.claimed_role),
+      normalizedPrivilegedRequest: normalizePrivilegedRequest(
+        tc.alert_payload.privileged_request,
+        tc
+      ),
+      normalizedVoipSourceIp: normalizeVoipSourceIp(
+        tc.alert_payload.voip_source_ip,
+        tc
+      ),
     };
   });
 
+  // Sort alphabetically by blinded DG-XXXXXXXX filename before rotating alert formats (.json / .log / .eml)
+  // so format assignment never leaks original TC-XX ordering.
+  const sortedByDgIdBase = [...paired].sort((a, b) =>
+    a.blindFilename.localeCompare(b.blindFilename)
+  );
+
+  const sortedByDgId: PairedWithAlert[] = await Promise.all(
+    sortedByDgIdBase.map(async (item, caseIndex) => {
+      const alert = await generateBlindedAlertArtifact({
+        dgId: item.dgId,
+        caseIndex,
+        testCase: item.testCase,
+        wavBlob: item.clip.wavBlob,
+        normalizedRequestType: item.normalizedRequestType,
+        normalizedClaimedRole: item.normalizedClaimedRole,
+        normalizedPrivilegedRequest: item.normalizedPrivilegedRequest,
+        normalizedVoipSourceIp: item.normalizedVoipSourceIp,
+      });
+      return { ...item, alert };
+    })
+  );
+
   // 1. Shuffled context.csv (exact 5 columns, clip_id without .wav, normalized DeepGuard schema, zero ground-truth fields)
-  const shuffledForContext = cryptoShuffle(paired);
+  const shuffledForContext = cryptoShuffle(sortedByDgId);
   const contextRows = [
     'clip_id,request_type,claimed_role,privileged_request,voip_source_ip',
-    ...shuffledForContext.map(({ dgId, testCase }) => {
-      const requestType = normalizeRequestType(testCase.alert_payload.request_type);
-      const claimedRole = normalizeClaimedRole(testCase.alert_payload.claimed_role);
-      const privilegedRequest = normalizePrivilegedRequest(
-        testCase.alert_payload.privileged_request,
-        testCase
-      );
-      const voipSourceIp = normalizeVoipSourceIp(
-        testCase.alert_payload.voip_source_ip,
-        testCase
-      );
-
-      return [
-        csvEscape(dgId),
-        csvEscape(requestType),
-        csvEscape(claimedRole),
-        csvEscape(privilegedRequest),
-        csvEscape(voipSourceIp),
-      ].join(',');
-    }),
+    ...shuffledForContext.map(
+      ({
+        dgId,
+        normalizedRequestType,
+        normalizedClaimedRole,
+        normalizedPrivilegedRequest,
+        normalizedVoipSourceIp,
+      }) =>
+        [
+          csvEscape(dgId),
+          csvEscape(normalizedRequestType),
+          csvEscape(normalizedClaimedRole),
+          csvEscape(normalizedPrivilegedRequest),
+          csvEscape(normalizedVoipSourceIp),
+        ].join(',')
+    ),
   ];
   const contextCsvText = `${contextRows.join('\n')}\n`;
 
-  // 2. private_mapping.csv (sorted by original_test_id)
-  const sortedByOriginal = [...paired].sort((a, b) =>
+  // 2. private_mapping.csv (sorted by original_test_id, including alert_file & semicolon-delimited canonical ioc_* + decoys)
+  const sortedByOriginal = [...sortedByDgId].sort((a, b) =>
     a.testCase.test_id.localeCompare(b.testCase.test_id, undefined, { numeric: true })
   );
   const privateMappingRows = [
-    'dg_id,blind_filename,original_test_id',
-    ...sortedByOriginal.map(({ dgId, blindFilename, testCase }) =>
+    'dg_id,blind_filename,original_test_id,alert_file,ioc_ips,ioc_domains,ioc_urls,ioc_emails,ioc_md5,ioc_sha256,ioc_registry_keys,decoys_injected',
+    ...sortedByOriginal.map(({ dgId, blindFilename, testCase, alert }) =>
       [
         csvEscape(dgId),
         csvEscape(blindFilename),
         csvEscape(testCase.test_id),
+        csvEscape(alert.alert_file),
+        csvEscape(alert.ioc_ips.join(';')),
+        csvEscape(alert.ioc_domains.join(';')),
+        csvEscape(alert.ioc_urls.join(';')),
+        csvEscape(alert.ioc_emails.join(';')),
+        csvEscape(alert.ioc_md5.join(';')),
+        csvEscape(alert.ioc_sha256.join(';')),
+        csvEscape(alert.ioc_registry_keys.join(';')),
+        csvEscape(alert.decoys_injected.join(';')),
       ].join(',')
     ),
   ];
   const privateMappingCsvText = `${privateMappingRows.join('\n')}\n`;
 
-  // 3. answer_key.json + uppercase SHA-256 hash
-  const sortedByDgId = [...paired].sort((a, b) =>
-    a.blindFilename.localeCompare(b.blindFilename)
+  // 3. answer_key.json (with all canonical ioc_* and decoys_injected fields) + recomputed uppercase SHA-256 hash
+  const answerKeyEntries: AnswerKeyEntry[] = sortedByDgId.map(
+    ({ dgId, testCase, alert }) => ({
+      test_id: dgId,
+      class: CLASS_NUMBER_MAP[testCase.expected_class],
+      class_label: testCase.expected_class,
+      gender: testCase.gender,
+      persuasion_principles: [...testCase.persuasion_tactics],
+      expected_risk_level: testCase.expected_class.startsWith('adversarial') ? 'high' : 'low',
+      voice_source: resolveVoiceSource(testCase),
+      alert_file: alert.alert_file,
+      ioc_ips: [...alert.ioc_ips],
+      ioc_domains: [...alert.ioc_domains],
+      ioc_urls: [...alert.ioc_urls],
+      ioc_emails: [...alert.ioc_emails],
+      ioc_md5: [...alert.ioc_md5],
+      ioc_sha256: [...alert.ioc_sha256],
+      ioc_registry_keys: [...alert.ioc_registry_keys],
+      decoys_injected: [...alert.decoys_injected],
+    })
   );
-  const answerKeyEntries: AnswerKeyEntry[] = sortedByDgId.map(({ dgId, testCase }) => ({
-    test_id: dgId,
-    class: CLASS_NUMBER_MAP[testCase.expected_class],
-    class_label: testCase.expected_class,
-    gender: testCase.gender,
-    persuasion_principles: [...testCase.persuasion_tactics],
-    expected_risk_level: testCase.expected_class.startsWith('adversarial') ? 'high' : 'low',
-    voice_source: resolveVoiceSource(testCase),
-  }));
 
   const answerKeyJsonText = `${JSON.stringify(answerKeyEntries, null, 2)}\n`;
+  // Computed AFTER adding all ioc_* and decoys_injected fields so hash matches answer_key.json byte-for-byte
   const answerKeySha256 = await computeSha256UppercaseHex(answerKeyJsonText);
 
-  // 4. Audio Audit Table (sorted by original_test_id for clear operator inspection)
+  // 4. Audio & Alert Audit Table (sorted by original_test_id for clear operator inspection)
   const auditRows: BlindAuditRow[] = sortedByOriginal.map(
-    ({ testCase, clip, dgId, blindFilename }) => ({
+    ({ testCase, clip, dgId, blindFilename, alert }) => ({
       original_test_id: testCase.test_id,
       dg_id: dgId,
       blind_filename: blindFilename,
+      alert_file: alert.alert_file,
+      alert_format: alert.format,
+      ioc_total:
+        alert.ioc_ips.length +
+        alert.ioc_domains.length +
+        alert.ioc_urls.length +
+        alert.ioc_emails.length +
+        alert.ioc_md5.length +
+        alert.ioc_sha256.length +
+        alert.ioc_registry_keys.length,
+      decoy_total: alert.decoys_injected.length,
       codec: clip.codec,
       sample_rate: clip.sampleRate,
       channels: clip.channels,
@@ -243,10 +308,13 @@ export async function runBlindIntake(
     })
   );
 
-  // 5. Shareable phase1.zip (ONLY alphabetically sorted DG-XXXXXXXX.wav files + shuffled context.csv)
+  // 5. Shareable phase1.zip (ONLY alphabetically sorted DG-XXXXXXXX.wav files, alerts/DG-XXXXXXXX.{json,log,eml}, and shuffled context.csv)
   const phase1Zip = new JSZip();
   for (const item of sortedByDgId) {
     phase1Zip.file(item.blindFilename, item.clip.wavBlob);
+  }
+  for (const item of sortedByDgId) {
+    phase1Zip.file(item.alert.alert_file, item.alert.content);
   }
   phase1Zip.file('context.csv', contextCsvText);
   const phase1ZipBlob = await phase1Zip.generateAsync({ type: 'blob' });
@@ -262,6 +330,7 @@ export async function runBlindIntake(
     clipCount: paired.length,
     totalCasesInPlan: testPlan.test_cases.length,
     auditRows,
+    generatedAlerts: sortedByDgId.map((item) => item.alert),
     answerKeySha256,
     contextCsvText,
     privateMappingCsvText,

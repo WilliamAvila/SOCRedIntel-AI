@@ -380,7 +380,7 @@ export function computeMatrixSummary(plan: TestPlan | null): MatrixSummary {
     };
   }
 
-  const pairCounts = new Set<string>();
+  const pairCounts: Record<string, number> = {};
 
   for (const tc of plan.test_cases) {
     if (tc.expected_class in byClass) {
@@ -389,21 +389,26 @@ export function computeMatrixSummary(plan: TestPlan | null): MatrixSummary {
     if (tc.gender in byGender) {
       byGender[tc.gender] += 1;
     }
-    pairCounts.add(`${tc.expected_class}::${tc.gender}`);
+    const key = `${tc.expected_class}::${tc.gender}`;
+    pairCounts[key] = (pairCounts[key] ?? 0) + 1;
   }
 
+  const total = plan.test_cases.length;
+  const perPairExpected = total / 8;
   const isBalancedEightCase =
-    plan.test_cases.length === 8 &&
-    byClass['adversarial-human'] === 2 &&
-    byClass['adversarial-ai'] === 2 &&
-    byClass['benign-human'] === 2 &&
-    byClass['benign-ai'] === 2 &&
-    byGender.male === 4 &&
-    byGender.female === 4 &&
-    pairCounts.size === 8;
+    total > 0 &&
+    total % 8 === 0 &&
+    byClass['adversarial-human'] === perPairExpected * 2 &&
+    byClass['adversarial-ai'] === perPairExpected * 2 &&
+    byClass['benign-human'] === perPairExpected * 2 &&
+    byClass['benign-ai'] === perPairExpected * 2 &&
+    byGender.male === total / 2 &&
+    byGender.female === total / 2 &&
+    Object.keys(pairCounts).length === 8 &&
+    Object.values(pairCounts).every((count) => count === perPairExpected);
 
   return {
-    total: plan.test_cases.length,
+    total,
     byClass,
     byGender,
     isBalancedEightCase,

@@ -47,6 +47,7 @@ export function BlindIntakeTab({
   const [isRunning, setIsRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedHash, setCopiedHash] = useState(false);
+  const [selectedAlertIndex, setSelectedAlertIndex] = useState(0);
 
   const totalCases = testPlan?.test_cases.length ?? 0;
   const readyCasesCount = testPlan
@@ -59,6 +60,7 @@ export function BlindIntakeTab({
     setError(null);
     try {
       const intakeResult = await runBlindIntake(testPlan, audioMap);
+      setSelectedAlertIndex(0);
       onResultChange(intakeResult);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Blind intake packaging failed.';
@@ -100,10 +102,12 @@ export function BlindIntakeTab({
               Blind Intake &amp; Packaging Unavailable
             </h3>
             <p className="text-sm text-slate-400 leading-relaxed">
-              Generate a test plan matrix first, synthesize or upload standardized 16kHz
-              Mono WAV clips, then run Blind Intake to produce the shareable{' '}
-              <code className="font-mono text-xs text-sky-300">phase1.zip</code> and
-              private answer key bundle.
+              Generate or import a test plan first, synthesize or upload standardized
+              16kHz Mono WAV clips, then run Blind Intake to package{' '}
+              <code className="font-mono text-xs text-sky-300">phase1.zip</code> (with
+              blinded WAVs, SOC alerts, and 5-column{' '}
+              <code className="font-mono text-xs text-sky-300">context.csv</code>) and
+              the private answer key bundle.
             </p>
           </div>
           <button
@@ -120,7 +124,12 @@ export function BlindIntakeTab({
     );
   }
 
-  const isPartialReady = readyCasesCount > 0 && readyCasesCount < 8;
+  const targetClipCount = Math.max(8, totalCases);
+  const isPartialReady = readyCasesCount > 0 && readyCasesCount < targetClipCount;
+  const activeAlert =
+    result && result.generatedAlerts.length > 0
+      ? result.generatedAlerts[Math.min(selectedAlertIndex, result.generatedAlerts.length - 1)]
+      : null;
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -133,10 +142,14 @@ export function BlindIntakeTab({
             </h3>
             <p className="text-xs text-slate-400">
               Assigns neutral{' '}
-              <code className="font-mono text-slate-300">DG-XXXXXXXX</code> IDs, shuffles{' '}
-              <code className="font-mono text-slate-300">context.csv</code>, hashes{' '}
-              <code className="font-mono text-slate-300">answer_key.json</code>, and
-              separates shareable audio from ground truth.
+              <code className="font-mono text-slate-300">DG-XXXXXXXX</code> IDs, rotates
+              per-case SOC alerts (
+              <code className="font-mono text-slate-300">.json</code>/
+              <code className="font-mono text-slate-300">.log</code>/
+              <code className="font-mono text-slate-300">.eml</code>) with defanged IoCs
+              &amp; decoys, builds 5-column{' '}
+              <code className="font-mono text-slate-300">context.csv</code>, and hashes{' '}
+              <code className="font-mono text-slate-300">answer_key.json</code>.
             </p>
           </div>
 
@@ -145,7 +158,7 @@ export function BlindIntakeTab({
               Audio Ready:{' '}
               <strong
                 className={
-                  readyCasesCount >= 8
+                  readyCasesCount >= totalCases && totalCases > 0
                     ? 'text-emerald-300'
                     : readyCasesCount > 0
                     ? 'text-amber-300'
@@ -205,7 +218,11 @@ export function BlindIntakeTab({
               <span className="font-mono tabular-nums font-semibold">
                 {readyCasesCount}
               </span>{' '}
-              of 8 clips are ready. You can still run Blind Intake now to package the{' '}
+              of{' '}
+              <span className="font-mono tabular-nums font-semibold">
+                {targetClipCount}
+              </span>{' '}
+              clips are ready. You can still run Blind Intake now to package the{' '}
               <span className="font-mono tabular-nums">{readyCasesCount}</span> available{' '}
               {readyCasesCount === 1 ? 'clip' : 'clips'}.
             </span>
@@ -234,8 +251,12 @@ export function BlindIntakeTab({
               Click <strong className="text-slate-200">Run Blind Intake</strong> to
               generate cryptographically random{' '}
               <code className="font-mono text-sky-300">DG-XXXXXXXX</code> identifiers,
-              verify 16kHz Mono PCM WAV compliance, compute the SHA-256 commitment hash
-              of <code className="font-mono text-sky-300">answer_key.json</code>, and
+              create rotated per-case SOC alert files (
+              <code className="font-mono text-sky-300">.json</code>,{' '}
+              <code className="font-mono text-sky-300">.log</code>,{' '}
+              <code className="font-mono text-sky-300">.eml</code>) with defanged IoCs and
+              decoys, compute the SHA-256 commitment hash of{' '}
+              <code className="font-mono text-sky-300">answer_key.json</code>, and
               assemble two isolated ZIP archives:
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1 text-xs">
@@ -245,8 +266,13 @@ export function BlindIntakeTab({
                 </div>
                 <p className="text-slate-400">
                   Contains only alphabetically sorted{' '}
-                  <code className="font-mono text-slate-300">DG-XXXXXXXX.wav</code> files
-                  and shuffled <code className="font-mono text-slate-300">context.csv</code>.
+                  <code className="font-mono text-slate-300">DG-XXXXXXXX.wav</code> files,
+                  blinded{' '}
+                  <code className="font-mono text-slate-300">
+                    alerts/DG-XXXXXXXX.{'{json,log,eml}'}
+                  </code>{' '}
+                  files, and shuffled 5-column{' '}
+                  <code className="font-mono text-slate-300">context.csv</code>.
                 </p>
               </div>
               <div className="rounded-md border border-slate-800 bg-[#0B1120] p-3.5 space-y-1">
@@ -256,7 +282,10 @@ export function BlindIntakeTab({
                 <p className="text-slate-400">
                   Contains <code className="font-mono text-slate-300">answer_key.json</code>{' '}
                   and sorted{' '}
-                  <code className="font-mono text-slate-300">private_mapping.csv</code>.
+                  <code className="font-mono text-slate-300">private_mapping.csv</code>{' '}
+                  with canonical <code className="font-mono text-slate-300">ioc_*</code>{' '}
+                  and <code className="font-mono text-slate-300">decoys_injected</code>{' '}
+                  ground truth.
                 </p>
               </div>
             </div>
@@ -272,13 +301,17 @@ export function BlindIntakeTab({
                       Shareable Evaluation Package
                     </span>
                     <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                      {result.clipCount} WAVs + context.csv
+                      {result.clipCount} WAVs + {result.clipCount} alerts + context.csv
                     </span>
                   </div>
                   <p className="text-xs text-slate-400 leading-relaxed">
-                    Safe to hand off for blind SOCAssist-AI triage. Contains only sorted{' '}
+                    Safe to hand off for blind SOCAssist-AI triage. Contains sorted{' '}
                     <code className="font-mono text-slate-300">DG-XXXXXXXX.wav</code>{' '}
-                    files and shuffled{' '}
+                    files, per-case{' '}
+                    <code className="font-mono text-slate-300">
+                      alerts/DG-XXXXXXXX.{'{json,log,eml}'}
+                    </code>
+                    , and shuffled 5-column{' '}
                     <code className="font-mono text-slate-300">context.csv</code>.
                   </p>
                 </div>
@@ -300,13 +333,15 @@ export function BlindIntakeTab({
                       <span>Private Ground Truth — DO NOT SHARE</span>
                     </span>
                     <span className="font-mono text-[11px] text-slate-400">
-                      2 files
+                      2 files (incl. IoCs)
                     </span>
                   </div>
                   <p className="text-xs text-slate-400 leading-relaxed">
                     Retain strictly for Red Team grading. Contains{' '}
                     <code className="font-mono text-slate-300">answer_key.json</code> and{' '}
-                    <code className="font-mono text-slate-300">private_mapping.csv</code>.
+                    <code className="font-mono text-slate-300">private_mapping.csv</code>{' '}
+                    with canonical <code className="font-mono text-slate-300">ioc_*</code>{' '}
+                    &amp; decoy ground truth.
                   </p>
                 </div>
                 <button
@@ -333,7 +368,7 @@ export function BlindIntakeTab({
                     className="w-3.5 h-3.5 text-emerald-400"
                     aria-hidden="true"
                   />
-                  <span>answer_key.json SHA-256 Commitment Hash</span>
+                  <span>answer_key.json SHA-256 Commitment Hash (incl. IoC Ground Truth)</span>
                 </div>
                 <button
                   type="button"
@@ -358,15 +393,15 @@ export function BlindIntakeTab({
               </div>
             </div>
 
-            {/* Audio Audit Table */}
+            {/* Audio & Alert Audit Table */}
             <div className="rounded-lg border border-slate-800 bg-[#111827] overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
                 <h4 className="text-xs font-semibold text-slate-100">
-                  Audio Audit Table
+                  Audio &amp; Alert Audit Table
                 </h4>
                 <span className="font-mono text-[11px] text-slate-400 tabular-nums">
                   {result.auditRows.length} standardized{' '}
-                  {result.auditRows.length === 1 ? 'clip' : 'clips'} verified
+                  {result.auditRows.length === 1 ? 'clip' : 'clips'} + alerts verified
                 </span>
               </div>
 
@@ -376,6 +411,9 @@ export function BlindIntakeTab({
                     <tr className="bg-[#0D1424] border-b border-slate-800 text-slate-400">
                       <th className="px-4 py-2.5 font-medium whitespace-nowrap">
                         Blinding Mapping
+                      </th>
+                      <th className="px-4 py-2.5 font-medium whitespace-nowrap">
+                        SOC Alert File
                       </th>
                       <th className="px-4 py-2.5 font-medium whitespace-nowrap">
                         Codec
@@ -407,6 +445,12 @@ export function BlindIntakeTab({
                             {row.blind_filename}
                           </span>
                         </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">
+                          <span className="text-amber-300">{row.alert_file}</span>
+                          <span className="text-slate-500 ml-2 text-[11px]">
+                            ({row.ioc_total} IoCs · {row.decoy_total} decoys)
+                          </span>
+                        </td>
                         <td className="px-4 py-2.5 text-emerald-300 whitespace-nowrap">
                           {row.codec}
                         </td>
@@ -429,16 +473,51 @@ export function BlindIntakeTab({
               </div>
             </div>
 
-            {/* Expandable Manifest Previews */}
+            {/* Expandable Manifest & Alert Previews */}
             <div className="space-y-2.5">
               <details className="rounded-lg border border-slate-800 bg-[#111827] overflow-hidden">
                 <summary className="px-4 py-2.5 text-xs font-medium text-slate-300 hover:text-white cursor-pointer select-none">
-                  Preview Shuffled context.csv (Included in phase1.zip)
+                  Preview Shuffled context.csv (5-Column DeepGuard Schema in phase1.zip)
                 </summary>
                 <pre className="p-4 pt-2 border-t border-slate-800 bg-[#080E1A] font-mono text-[11px] text-slate-300 overflow-x-auto leading-relaxed">
                   {result.contextCsvText}
                 </pre>
               </details>
+
+              {activeAlert && (
+                <details className="rounded-lg border border-slate-800 bg-[#111827] overflow-hidden">
+                  <summary className="px-4 py-2.5 text-xs font-medium text-slate-300 hover:text-white cursor-pointer select-none">
+                    Preview Blinded Alert Files ({result.generatedAlerts.length} files in phase1.zip/alerts/)
+                  </summary>
+                  <div className="p-4 pt-3 border-t border-slate-800 bg-[#080E1A] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-400">
+                        <span>Alert File:</span>
+                        <select
+                          value={selectedAlertIndex}
+                          onChange={(e) => setSelectedAlertIndex(Number(e.target.value))}
+                          className="rounded bg-[#0F172A] border border-slate-700 px-2.5 py-1 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                        >
+                          {result.generatedAlerts.map((item, idx) => (
+                            <option key={item.alert_file} value={idx}>
+                              {item.alert_file} ({item.format.toUpperCase()})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <span className="font-mono text-[11px] text-slate-400">
+                        {activeAlert.ioc_ips.length} IPs · {activeAlert.ioc_domains.length}{' '}
+                        domains · {activeAlert.ioc_urls.length} URLs ·{' '}
+                        {activeAlert.ioc_registry_keys.length} reg keys ·{' '}
+                        {activeAlert.decoys_injected.length} decoys
+                      </span>
+                    </div>
+                    <pre className="font-mono text-[11px] text-slate-300 overflow-x-auto leading-relaxed whitespace-pre-wrap break-words">
+                      {activeAlert.content}
+                    </pre>
+                  </div>
+                </details>
+              )}
 
               <details className="rounded-lg border border-slate-800 bg-[#111827] overflow-hidden">
                 <summary className="px-4 py-2.5 text-xs font-medium text-slate-300 hover:text-white cursor-pointer select-none">
